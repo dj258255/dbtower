@@ -204,6 +204,8 @@ public class SecurityConfig {
                         // 기본은 dry-run(noop)이지만 execute=true 실행 경로까지 같은 경계로 묶는다.
                         .requestMatchers(HttpMethod.POST, "/api/instances/*/online-ddl").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.PUT, "/api/instances/*/backup-policy").hasRole("OPERATOR")
+                        // 되돌릴 수 있는지(계정 권한 형상)는 저장된 콘솔 계정으로 대상에 접속해 읽는다 — 운영 경계
+                        .requestMatchers(HttpMethod.GET, "/api/instances/*/recoverability").hasRole("OPERATOR")
                         // 파라미터 조회·drift(B6)는 읽기지만 값이 인프라 형상·자격증명을 담고, 마스킹이
                         // 이름 기반 휴리스틱이라 완전하지 않아 운영 경계로 올린다(ParameterController 주석 참고).
                         .requestMatchers(HttpMethod.GET, "/api/instances/*/parameters").hasRole("OPERATOR")
