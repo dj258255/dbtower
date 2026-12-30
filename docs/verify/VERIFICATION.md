@@ -10991,7 +10991,7 @@ docker compose up -d                Docker daemon에 연결할 수 없어 미실
 Docker Desktop이 실행 중이지 않아 실제 PostgreSQL 전체 마이그레이션 적용은 이 환경에서 확인하지 못했다.
 데몬을 시작한 뒤 빈 PostgreSQL에 전체 Flyway 마이그레이션을 적용해 V50을 확인해야 한다.
 
-## 204. 실수 종류별로 되돌릴 수 있는지 판정한다 (2026-12-30)
+## 204. 실수 종류별로 되돌릴 수 있는지 판정한다 (2026-12-30, #171)
 
 잘못된 UPDATE·DELETE, TRUNCATE, 표 DROP, DB DROP에 대해 "확인한 계정이 낼 수 있는가"와 "DBTower 백업 기록으로
 되돌릴 수 있는가"를 나눠 낸다(`GET /api/instances/{id}/recoverability`, OPERATOR부터). 읽기만 한다.

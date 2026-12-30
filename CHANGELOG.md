@@ -13,7 +13,7 @@
 
 ### 더한 것
 
-- **실수했을 때 되돌릴 수 있는지를 인스턴스마다 보여준다.** 잘못된 UPDATE·DELETE, TRUNCATE, 표 DROP, DB DROP에
+- **실수했을 때 되돌릴 수 있는지를 인스턴스마다 보여준다**(#171). 잘못된 UPDATE·DELETE, TRUNCATE, 표 DROP, DB DROP에
   대해 모니터·조회·변경 계정이 낼 수 있는지와 DBTower 백업 기록으로 되돌릴 수 있는지를 나눠 낸다. 읽지 못한 값은
   알 수 없음으로 두고, 복원해 본 백업과 기록만 있는 백업을 구분한다. 지금은 PostgreSQL만 판정한다.
   콘솔의 백업·리포트 탭, `GET /api/instances/{id}/recoverability`(OPERATOR부터)
