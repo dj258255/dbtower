@@ -10990,3 +10990,71 @@ docker compose up -d                Docker daemon에 연결할 수 없어 미실
 
 Docker Desktop이 실행 중이지 않아 실제 PostgreSQL 전체 마이그레이션 적용은 이 환경에서 확인하지 못했다.
 데몬을 시작한 뒤 빈 PostgreSQL에 전체 Flyway 마이그레이션을 적용해 V50을 확인해야 한다.
+
+## 204. 실수 종류별로 되돌릴 수 있는지 판정한다 (2026-12-30)
+
+잘못된 UPDATE·DELETE, TRUNCATE, 표 DROP, DB DROP에 대해 "확인한 계정이 낼 수 있는가"와 "DBTower 백업 기록으로
+되돌릴 수 있는가"를 나눠 낸다(`GET /api/instances/{id}/recoverability`, OPERATOR부터). 읽기만 한다.
+
+### 첫 대상을 PostgreSQL로 고른 이유
+
+- 실효 권한을 서버의 `has_*_privilege`·`pg_has_role`이 답한다. GRANT 문자열을 해석하지 않는다
+- 표 DROP과 DB DROP이 소유 관계로 갈린다
+- 시점 복구의 앵커(물리 백업)와 논리 덤프가 백업 타입으로 이미 나뉘어 있다
+
+### 판정 규칙
+
+| 근거 | 판정 |
+|---|---|
+| 물리 백업 산출물, 그 뒤 WAL, 필요한 세그먼트가 이어짐, `wal_level` replica 이상, 마지막 수집이 24시간 이내 | 시점 복구 가능(설정·기록만) |
+| 위에서 `wal_level`을 못 읽었거나 마지막 수집이 24시간 초과 | 수집 시점까지만 |
+| 논리 백업 산출물 | 그 시점까지만. 복원 검증 기록이 있으면 "복원해 봄" |
+| 백업 기록은 있으나 산출물이 없거나 검증 실패, 또는 WAL이 없거나 끊김 | 알 수 없음 |
+| 백업 기록이 없고 관리형이거나 서버가 자체 아카이빙하거나 설정을 못 읽음 | 알 수 없음 |
+| 백업 기록이 없고 위에 해당하지 않음 | 확인된 수단 없음 |
+
+### WAL 연속성에서 걸린 것 둘
+
+- 뒤에 모은 파일끼리만 이어지는지 보면, 첫 수집 전에 재활용된 시작 세그먼트를 놓치고 "시점 복구 가능"이 나온다
+- 반대로 백업 전 세그먼트부터 이어질 것을 요구하면 기본 설정에서 거의 늘 끊김이 된다. `pg_basebackup`의 체크포인트가
+  필요 없는 세그먼트를 재활용해서다. 그래서 평문 tar는 `backup_label`의 `START WAL LOCATION`을 읽어 거기서부터 본다.
+  암호화 산출물은 앞의 보수적인 규칙을 쓴다
+
+### 실측: 띄운 앱과 PostgreSQL 14 (로컬 임시 클러스터, `wal_keep_size=0`)
+
+모니터 계정(읽기), 변경 계정(`orders`에 UPDATE·DELETE)을 등록하고 백업을 순서대로 돌렸다.
+
+```text
+== 백업 없음
+  UPDATE_DELETE YES [MONITOR NO, WRITE YES] NONE NO_BACKUP
+  TRUNCATE      NO  [MONITOR NO, WRITE NO]  NONE NO_BACKUP
+== 논리 백업(FULL)
+  UPDATE_DELETE YES BACKUP_POINT NOT_TESTED
+== LOG, PHYSICAL, LOG
+  UPDATE_DELETE YES POINT_IN_TIME NOT_TESTED
+
+수집된 WAL: ...0E, ...10, ...11   (0F 없음)
+backup_label: START WAL LOCATION: 0/10000028 (file 000000010000000000000010)
+```
+
+판정이 맞는지 `DELETE FROM orders` 뒤 LOG를 한 번 더 수집하고, 물리 백업과 수집한 WAL로 별도 디렉터리에 복원했다.
+
+```text
+실수 전 6000 / 원본 0 / 복원본 6000
+```
+
+### 시험
+
+- `RecoveryRulesTest`, `PostgresWalChainTest`(순수 판정)
+- `RecoverabilityApiIntegrationTest`(H2: 인가, 이력·산출물 조립, 감사)
+- `PostgresRecoverabilityIT`(실제 PostgreSQL: 열 권한, 뷰, NOINHERIT 롤, 스키마 USAGE, 소유. CI `postgres-it` 작업)
+- `RecoverabilityE2ETest`(Chromium: 닿지 않는 대상, 지원하지 않는 기종, 390px 폭)
+- 판정 조건 12가지를 하나씩 망가뜨려 시험이 실패하는 것을 확인했다(못 읽음을 권한 없음으로 합침, WAL 연속성 생략,
+  `wal_level` 무시, 수집 나이 무시, 없는 산출물 인정, 검증 실패 인정, 관리형을 수단 없음으로, 미검증을 검증함으로,
+  백업 전 세그먼트 요구 제거, SET ROLE 대상 무시, 스키마 USAGE 무시, 마지막 WAL 산출물 무시)
+
+### 보지 않는 것
+
+- 등록하지 않은 계정(애플리케이션, DBA), 다른 데이터베이스의 권한, SECURITY DEFINER 함수
+- DBTower 밖의 백업(관리형 스냅샷, cron 덤프, pgBackRest)
+- WAL 파일의 내용. 이름의 연속성만 본다. 대상 서버를 바꿔 등록한 경우 옛 서버의 백업이 섞일 수 있다

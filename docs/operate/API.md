@@ -76,6 +76,7 @@ TLS가 필요한 대상은 `"useTls": true`를 추가합니다. 인증서 검증
 | `GET {base}/finops` | 미사용·중복 인덱스 등 낭비 신호 |
 | `GET /api/health-score` | 전체 인스턴스 헬스 스코어 |
 | `GET /api/backup-freshness` | 전체 인스턴스 백업 신선도 |
+| `GET {base}/recoverability` | 실수 종류별 되돌릴 수 있는지(OPERATOR부터, PostgreSQL만 판정) |
 
 기종에 능력이나 원자료가 없으면 값을 꾸미지 않고 `UNSUPPORTED` 또는 미확보 사유를
 반환합니다.
