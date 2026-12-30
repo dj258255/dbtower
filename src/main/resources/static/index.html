@@ -434,6 +434,20 @@
 
         <!-- 백업·리포트 -->
         <div class="mon-group" data-group="backup" hidden>
+          <div class="monitor-card recover-card">
+            <h3>실수했을 때 되돌릴 수 있나 <span class="hint">계정 권한과 백업 기록을 읽어 판정합니다. 대상 DB는 바꾸지 않습니다.</span></h3>
+            <div class="incident-controls">
+              <button id="btn-recover" class="btn btn-small">확인</button>
+              <span id="recover-note" class="hint"></span>
+            </div>
+            <div id="recover-backups" class="hint"></div>
+            <div class="table-scroll" id="recover-scroll" hidden>
+              <table class="qtable recover-table" id="recover-table">
+                <thead><tr><th>실수</th><th>확인한 계정으로 가능한가</th><th>되돌리기</th><th>복원 검증</th><th>근거</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
           <div class="monitor-card backup-card">
             <h3>백업 / 시점 복구 <span class="hint">복원 문안까지 만듭니다 — 실행은 사람이 합니다.</span></h3>
             <div id="pitr-window" class="pitr-window muted">조회 중...</div>
