@@ -32,10 +32,27 @@ import io.dbtower.operator.model.TableDetail.DdlSource;
 import io.dbtower.operator.model.TableStat;
 import io.dbtower.operator.model.WaitEvent;
 
+import io.dbtower.operator.model.LogChain;
+import io.dbtower.operator.model.MistakePrivileges;
+import io.dbtower.operator.model.RecoveryServerFacts;
+import io.dbtower.registry.ConsoleCredential;
+import io.dbtower.registry.CredentialPurpose;
 import io.dbtower.registry.DatabaseInstance;
 import org.springframework.dao.DataAccessException;
 
 import java.time.LocalDateTime;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,6 +69,22 @@ import java.nio.file.Files;
  * MySQL과 달리 쿼리 파싱 결과 기반으로 정규화하므로 digest 길이 이슈가 없다.
  */
 public class PostgresOperator extends AbstractJdbcOperator {
+
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(PostgresOperator.class);
+
+    private static final String MANAGED_SERVICE_SQL = """
+            SELECT CASE rolname WHEN 'rds_superuser' THEN 'Amazon RDS/Aurora'
+                                WHEN 'cloudsqlsuperuser' THEN 'Google Cloud SQL'
+                                WHEN 'azure_pg_admin' THEN 'Azure Database'
+                                WHEN 'alloydbsuperuser' THEN 'Google AlloyDB'
+                                WHEN 'neon_superuser' THEN 'Neon'
+                                ELSE 'Supabase' END
+              FROM pg_catalog.pg_roles
+             WHERE rolname IN ('rds_superuser', 'cloudsqlsuperuser', 'azure_pg_admin', 'alloydbsuperuser',
+                               'neon_superuser', 'supabase_admin')
+             LIMIT 1
+            """;
+
 
     /** 통계 기반 슬로우 쿼리 판정 임계값(평균 수행시간 ms) */
     private static final double SLOW_MEAN_MS = 500.0;
@@ -170,6 +203,161 @@ public class PostgresOperator extends AbstractJdbcOperator {
         } catch (java.io.IOException e) {
             return false;   // 조회 실패면 재수집(중복이 유실보다 낫다)
         }
+    }
+
+    /**
+     * 서버 설정은 모니터 계정으로 읽는다. 권한이 없어 숨은 GUC는 pg_settings에서 행이 빠지므로 null로 남는다.
+     * 관리형 서비스는 전용 롤·설정 접두사로 알아본다. 못 알아봐도 판정이 더 낙관적이 되지는 않는다.
+     */
+    @Override
+    public Optional<RecoveryServerFacts> recoveryServerFacts() {
+        String walLevel = null;
+        String archiveMode = null;
+        Boolean archiving = null;
+        String managed = null;
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            c.setReadOnly(true);
+            try {
+                PostgresMistakePrivileges.pinSearchPath(c);
+                Map<String, String> settings = new HashMap<>();
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                        "SELECT name, setting FROM pg_catalog.pg_settings WHERE name IN ('wal_level', 'archive_mode')")) {
+                    while (rs.next()) {
+                        settings.put(rs.getString("name"), rs.getString("setting"));
+                    }
+                }
+                walLevel = settings.get("wal_level");
+                archiveMode = settings.get("archive_mode");
+                // 실패한 조회는 트랜잭션을 중단시켜 뒤 조회도 "못 읽음"으로 남는다
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                        "SELECT last_archived_time IS NOT NULL FROM pg_catalog.pg_stat_archiver")) {
+                    archiving = rs.next() ? rs.getBoolean(1) : null;
+                }
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(MANAGED_SERVICE_SQL)) {
+                    managed = rs.next() ? rs.getString(1) : null;
+                }
+            } finally {
+                c.rollback();
+            }
+        } catch (SQLException | RuntimeException e) {
+            LOG.warn("복구 설정 조회 실패 instance={} cause={}", instance.getName(), e.getMessage());
+        }
+        return Optional.of(new RecoveryServerFacts(walLevel, archiveMode, archiving, managed));
+    }
+
+    @Override
+    public MistakePrivileges mistakePrivileges(CredentialPurpose purpose, ConsoleCredential credential) {
+        String account = credential == null ? instance.getUsername() : credential.username();
+        try (Connection c = credential == null ? open()
+                : consoleConnection(purpose, credential)) {
+            c.setAutoCommit(false);
+            c.setReadOnly(true);
+            try {
+                return PostgresMistakePrivileges.read(c);
+            } finally {
+                c.rollback();
+            }
+        } catch (SQLException | RuntimeException e) {
+            // 드라이버 원문은 로그에만 남긴다. 화면에는 사람 문장만 나간다
+            LOG.warn("권한 조회 실패 instance={} account={} cause={}", instance.getName(), account, e.getMessage());
+            return MistakePrivileges.unknown(account, "접속하거나 권한을 읽지 못했습니다");
+        }
+    }
+
+    @Override
+    public LogChain logChain(String backupLocation, LocalDateTime since) {
+        Pattern name = Pattern.compile("postgres-wal-" + Pattern.quote(safeFileName(instance.getName()))
+                + "-\\d{4}-\\d{2}-\\d{2}T[0-9.\\-]+-([0-9A-F]{24})");
+        Map<String, Instant> segments = new TreeMap<>();
+        try (var stream = Files.list(Path.of(backupTools.backupDir()))) {
+            for (Path p : stream.toList()) {
+                Matcher m = name.matcher(p.getFileName().toString());
+                if (m.matches()) {
+                    segments.put(m.group(1), Files.getLastModifiedTime(p).toInstant());
+                }
+            }
+        } catch (IOException e) {
+            LOG.warn("WAL 산출물 조회 실패 instance={} cause={}", instance.getName(), e.getMessage());
+            return new LogChain(LogChain.Status.UNCONFIRMED, "WAL 산출물 디렉터리를 읽지 못했습니다");
+        }
+        return walChain(segments, since.atZone(ZoneId.systemDefault()).toInstant(),
+                backupStartSegment(backupLocation));
+    }
+
+    /**
+     * 세그먼트 이름(타임라인 8 + 로그 8 + 세그먼트 8, 16MB 기본 크기)이 복원에 필요한 구간에서 이어지는지 본다.
+     * 타임라인이 바뀌었거나 세그먼트 크기가 달라도 끊긴 것으로 나온다. 틀리는 방향이 "되돌릴 수 없음" 쪽이다.
+     *
+     * <p>베이스 백업의 시작 세그먼트(backup_label)를 읽었으면 그 세그먼트가 있고 거기서부터 이어지면 된다.
+     * 못 읽었으면(암호화 산출물 등) 백업 시작보다 먼저 수집한 세그먼트가 하나 있고 거기서부터 이어질 것을 요구한다.
+     * 그러면 시작 세그먼트가 그 사이에 반드시 들어 있다. 이 조건이 없으면 첫 수집 전에 재활용된 시작 세그먼트를 놓친다.
+     */
+    static LogChain walChain(Map<String, Instant> segments, Instant since, Optional<String> startSegment) {
+        TreeMap<String, Instant> ordered = new TreeMap<>(segments);
+        if (startSegment.isPresent() && !ordered.containsKey(startSegment.get())) {
+            return new LogChain(LogChain.Status.GAP,
+                    "물리 백업이 시작한 WAL 세그먼트 " + startSegment.get() + "가 수집돼 있지 않습니다");
+        }
+        String previous = null;
+        boolean seen = false;
+        boolean anchored = startSegment.isPresent();
+        for (Map.Entry<String, Instant> e : ordered.entrySet()) {
+            boolean after = !e.getValue().isBefore(since);
+            boolean needed = startSegment.map(start -> e.getKey().compareTo(start) >= 0).orElse(after);
+            if (needed) {
+                seen = true;
+                boolean first = startSegment.map(e.getKey()::equals).orElse(false);
+                if (!first && previous != null && !followsWal(previous, e.getKey())) {
+                    return new LogChain(LogChain.Status.GAP,
+                            "WAL 세그먼트가 " + previous + " 다음에서 끊겼습니다");
+                }
+            }
+            anchored |= !after;
+            previous = e.getKey();
+        }
+        if (!seen) {
+            return new LogChain(LogChain.Status.UNCONFIRMED, "이 노드에 백업 뒤 WAL 파일이 없습니다");
+        }
+        return anchored ? new LogChain(LogChain.Status.CONTIGUOUS, "이 노드의 WAL 파일 이름이 이어집니다")
+                : new LogChain(LogChain.Status.UNCONFIRMED,
+                "백업 시작 지점을 읽지 못했고 그보다 먼저 수집한 WAL도 없어 처음부터 이어지는지 알 수 없습니다");
+    }
+
+    private static final Pattern START_WAL = Pattern.compile("START WAL LOCATION: \\S+ \\(file ([0-9A-F]{24})\\)");
+
+    /** pg_basebackup -Ft의 tar는 backup_label이 앞에 온다. 앞의 몇 항목만 읽는다. 암호화 산출물이면 empty */
+    static Optional<String> backupStartSegment(String tarLocation) {
+        try (InputStream in = Files.newInputStream(Path.of(tarLocation))) {
+            for (int entry = 0; entry < 4; entry++) {
+                byte[] header = in.readNBytes(512);
+                if (header.length < 512 || header[0] == 0
+                        || !"ustar".equals(new String(header, 257, 5, StandardCharsets.US_ASCII))) {
+                    return Optional.empty();
+                }
+                String name = new String(header, 0, 100, StandardCharsets.US_ASCII).split("\0", 2)[0];
+                int size = Integer.parseInt(new String(header, 124, 12, StandardCharsets.US_ASCII).split("\0", 2)[0].trim(), 8);
+                if (name.equals("backup_label") && size < 64 * 1024) {
+                    Matcher m = START_WAL.matcher(new String(in.readNBytes(size), StandardCharsets.UTF_8));
+                    return m.find() ? Optional.of(m.group(1)) : Optional.empty();
+                }
+                in.skipNBytes((size + 511L) / 512 * 512);
+            }
+            return Optional.empty();
+        } catch (IOException | NumberFormatException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static boolean followsWal(String previous, String next) {
+        if (!previous.regionMatches(0, next, 0, 8)) {
+            return false;
+        }
+        return walNumber(next) == walNumber(previous) + 1;
+    }
+
+    private static long walNumber(String segment) {
+        return Long.parseLong(segment.substring(8, 16), 16) * 0x100 + Long.parseLong(segment.substring(16, 24), 16);
     }
 
     /**

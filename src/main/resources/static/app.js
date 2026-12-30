@@ -980,6 +980,7 @@ async function selectInstance(instance, card) {
   if (state.currentQuery) closeDetail();
   syncMonitorUrl();
   chat.attached = null;
+  resetRecoverability();
   renderInstanceMatches(); // 선택 반영 — 선택 카드를 맨 위 유지·상세 펼침·하이라이트
   renderChat({ follow: true }); // AI 칸은 잠시 그대로 — 아래 로더가 서버에서 그 인스턴스 대화를 다시 읽어 그린다
   $("#time-panel").hidden = false;
@@ -2995,6 +2996,69 @@ async function loadSlow(force) {
       ? "MongoDB는 system.profile(순환 컬렉션) 기반 — 컬렉션 크기만큼만 보존되며 오래된 항목은 덮어써집니다(로그 파일 파싱 방식과 보존 창이 다름)."
       : "";
   }
+}
+
+// 실수 종류별로 되돌릴 수 있는지. 저장된 콘솔 계정으로 대상에 접속하므로 대상을 고를 때 자동으로 읽지 않고 누를 때만 읽는다
+const RECOVER_KIND = { UPDATE_DELETE: "잘못된 UPDATE·DELETE", TRUNCATE: "TRUNCATE", DROP_TABLE: "표 DROP", DROP_DATABASE: "DB DROP" };
+const RECOVER_LEVEL = { POINT_IN_TIME: "시점 복구 가능", BACKUP_POINT: "지난 시점까지만", NONE: "확인된 수단 없음", UNKNOWN: "알 수 없음", UNSUPPORTED: "지원하지 않음" };
+const RECOVER_CHECK = { VERIFIED: "복원해 봄", NOT_TESTED: "설정·기록만", FAILED: "검증 실패", NO_BACKUP: "백업 기록 없음" };
+const RECOVER_ANSWER = { YES: "가능", NO: "권한 없음", UNKNOWN: "알 수 없음" };
+const RECOVER_PURPOSE = { MONITOR: "모니터 계정", READ: "조회 계정", WRITE: "변경 계정" };
+
+function resetRecoverability() {
+  $("#recover-note").textContent = can("TARGET_OPERATE") ? "" : "운영자 권한부터 볼 수 있습니다.";
+  $("#btn-recover").hidden = !can("TARGET_OPERATE");
+  $("#btn-recover").disabled = false;
+  $("#recover-backups").textContent = "";
+  $("#recover-scroll").hidden = true;
+}
+
+async function loadRecoverability() {
+  if (!state.instance) return;
+  const id = state.instance.id;
+  const btn = $("#btn-recover");
+  btn.disabled = true;
+  $("#recover-note").textContent = "확인 중...";
+  $("#recover-scroll").hidden = true;
+  try {
+    // 사람이 누른 조작이라 대상 조회 줄(targetApi)에 세우지 않는다. 닿지 않는 대상에서는 자동 조회 뒤에서 1분 넘게 기다렸다
+    const r = await api(`/api/instances/${id}/recoverability`);
+    if (state.instance.id !== id) return;
+    renderRecoverability(r);
+  } catch (e) {
+    if (state.instance.id !== id) return;
+    $("#recover-note").textContent = `조회 실패: ${apiMessage(e)}`;
+  }
+  btn.disabled = false;
+}
+
+function renderRecoverability(r) {
+  const at = (v) => v ? esc(String(v).replace("T", " ").slice(0, 16)) : "";
+  $("#recover-note").textContent = r.note;
+  const b = r.backups;
+  $("#recover-backups").innerHTML = b
+    ? `마지막 성공 백업 · 논리 ${at(b.lastLogicalAt) || "없음"} · 물리 ${at(b.lastPhysicalAt) || "없음"} · 로그 ${at(b.lastLogAt) || "없음"}`
+    : "";
+  // 초록은 복원해 본 것에만 쓴다. 설정과 기록만 있는 "가능"이 확인된 것처럼 보이면 안 된다
+  const tone = (m) => m.recovery === "NONE" || m.restoreCheck === "FAILED" ? "bk-FAILED"
+    : m.recovery === "UNKNOWN" || m.recovery === "UNSUPPORTED" ? "bk-UNSUPPORTED"
+    : m.restoreCheck === "VERIFIED" ? "bk-SUCCESS" : "bk-WARN";
+  const until = (m) => m.recovery === "POINT_IN_TIME" ? `<div class="muted recover-until">${at(m.from)} ~</div><div class="muted recover-until">${at(m.until)}</div>`
+    : m.recovery === "BACKUP_POINT" ? `<div class="muted recover-until">${at(m.until)}</div>` : "";
+  $("#recover-table tbody").innerHTML = r.mistakes.map((m) => `
+    <tr data-kind="${esc(m.kind)}">
+      <td>${esc(RECOVER_KIND[m.kind] ?? m.kind)}</td>
+      <td>${esc(m.accounts.length ? RECOVER_ANSWER[m.canHappen] : "확인하지 않음")}
+        ${m.accounts.map((a) => `<div class="muted">${esc(RECOVER_PURPOSE[a.purpose])}: ${esc(RECOVER_ANSWER[a.answer])}</div>`).join("")}</td>
+      <td><span class="bk-badge ${tone(m)}">${esc(RECOVER_LEVEL[m.recovery] ?? m.recovery)}</span>${until(m)}</td>
+      <td>${esc(m.restoreCheck ? RECOVER_CHECK[m.restoreCheck] : "-")}</td>
+      <td><details><summary>보기</summary>
+        ${m.method ? `<p>${esc(m.method)}</p>` : ""}
+        ${m.reasons.map((x) => `<p>${esc(x)}</p>`).join("")}
+        ${m.accounts.map((a) => `<p class="muted">${esc(RECOVER_PURPOSE[a.purpose])}: ${esc(a.evidence)}</p>`).join("")}
+      </details></td>
+    </tr>`).join("");
+  $("#recover-scroll").hidden = false;
 }
 
 // 백업/PITR 카드 (Phase 2) — 이력(타입·상태·검증)과 복원 가능 창·문안을 보여준다.
@@ -5293,6 +5357,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-param-diff").addEventListener("click", runParamDiff);
   $("#btn-config-drift").addEventListener("click", loadConfigDrift);
   $("#btn-review-submit").addEventListener("click", submitReview);
+  $("#btn-recover").addEventListener("click", loadRecoverability);
   $("#btn-incident").addEventListener("click", generateIncident);
   $("#btn-incident-dl").addEventListener("click", downloadIncident);
   $("#btn-monthly").addEventListener("click", generateMonthly);

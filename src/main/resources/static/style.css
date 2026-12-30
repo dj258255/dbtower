@@ -1067,6 +1067,12 @@ button:focus-visible, input:focus-visible, select:focus-visible,
 .bk-SUCCESS { background: #e6f4ea; color: #137333; }
 .bk-FAILED { background: #fce8e6; color: #c5221f; }
 .bk-UNSUPPORTED { background: #f1f3f4; color: #5f6368; }
+.bk-WARN { background: #fff4e0; color: #8a4b00; }
+.recover-table { word-break: keep-all; }
+.recover-table tbody tr { cursor: default; }
+.recover-table tbody tr:hover { background: none; }
+.recover-table .bk-badge, .recover-table .recover-until { white-space: nowrap; }
+.recover-table details p { margin: 4px 0; min-width: 220px; }
 
 /* 복제 역할 배지 (레퍼런스 목록 패리티) — 필터·검색 스타일은 사이드바 섹션(.instance-filter*)이 관장한다(중복 규칙 제거) */
 .repl-role { font-size: var(--fs-caption); font-weight: 700; padding: 1px 6px; border-radius: 8px; margin-left: 4px; }

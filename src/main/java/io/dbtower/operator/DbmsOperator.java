@@ -8,6 +8,10 @@ import io.dbtower.operator.model.QueryResult;
 import io.dbtower.operator.model.RevertPlan;
 import io.dbtower.operator.model.RowsMetric;
 import io.dbtower.registry.ConsoleCredential;
+import io.dbtower.registry.CredentialPurpose;
+import io.dbtower.operator.model.LogChain;
+import io.dbtower.operator.model.MistakePrivileges;
+import io.dbtower.operator.model.RecoveryServerFacts;
 import io.dbtower.operator.model.VolumeStat;
 import io.dbtower.operator.model.WaitEvent;
 import io.dbtower.operator.model.TableStat;
@@ -33,6 +37,7 @@ import io.dbtower.operator.model.BackupResult;
 import io.dbtower.operator.model.BackupPolicy;
 import io.dbtower.registry.HealthStatus;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 
@@ -233,6 +238,31 @@ public interface DbmsOperator {
      */
     default StatsHealth statsHealth() {
         return StatsHealth.unsupported("이 기종은 통계 수집 건강 점검을 지원하지 않습니다");
+    }
+
+    /**
+     * 되돌릴 수 있는지 판정에 쓰는 서버 설정. 읽기 전용이다.
+     * empty는 "이 기종은 이 판정을 지원하지 않는다"이고, 지원하지만 못 읽은 값은 record 안의 null이다.
+     */
+    default Optional<RecoveryServerFacts> recoveryServerFacts() {
+        return Optional.empty();
+    }
+
+    /**
+     * 접속 계정이 등록 DB에서 실수 종류별로 그 실수를 낼 수 있는지 서버에 묻는다. 읽기 전용 트랜잭션에서 읽고 롤백한다.
+     *
+     * @param purpose    콘솔 계정의 용도. credential이 null이면(모니터 계정) 함께 null이다
+     * @param credential 콘솔 계정. null이면 모니터 계정으로 읽는다
+     */
+    default MistakePrivileges mistakePrivileges(CredentialPurpose purpose, ConsoleCredential credential) {
+        return MistakePrivileges.unknown(null, "이 기종은 권한 판정을 지원하지 않습니다");
+    }
+
+    /**
+     * 물리 백업(backupLocation, 시작 시각 since)부터 수집한 로그가 이어지는지. 확인 수단이 없으면 UNCONFIRMED
+     */
+    default LogChain logChain(String backupLocation, LocalDateTime since) {
+        return new LogChain(LogChain.Status.UNCONFIRMED, "이 기종은 로그 연속성 확인을 지원하지 않습니다");
     }
 
     /**

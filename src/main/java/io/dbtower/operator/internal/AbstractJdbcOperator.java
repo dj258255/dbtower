@@ -406,6 +406,11 @@ public abstract class AbstractJdbcOperator implements DbmsOperator {
         }
     }
 
+    /** 콘솔 계정(조회·변경) 커넥션 — 풀 키가 용도별로 갈려 모니터 풀과 섞이지 않는다 */
+    protected Connection consoleConnection(CredentialPurpose purpose, ConsoleCredential credential) throws SQLException {
+        return pools.getConsoleDataSource(instance, jdbcUrl(), purpose, credential, connectOptions()).getConnection();
+    }
+
     private Connection writeConnection(ConsoleCredential credential) throws SQLException {
         return pools.getConsoleDataSource(instance, jdbcUrl(), CredentialPurpose.WRITE, credential, connectOptions()).getConnection();
     }
