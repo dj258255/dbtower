@@ -55,3 +55,37 @@ jobs:
         with:
           name: test-report
           path: build/reports/tests/test
+
+  # 권한 판정 SQL(롤 상속, 소유, 스키마 USAGE)은 대역으로 확인할 수 없어 실제 PostgreSQL에 돌린다
+  postgres-it:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # docker-compose.yml과 같은 데모 비밀번호다(IT가 이 값을 쓴다). 운영 비밀값이 아니다.
+          POSTGRES_PASSWORD: dbtower1234
+        ports:
+          - 15432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: PostgreSQL IT (recoverability privileges)
+        env:
+          DBTOWER_PG_IT: "1"
+        run: ./gradlew test --tests '*PostgresRecoverabilityIT'
+      # 게이트 환경변수가 빠지면 건너뛰고도 초록이다. 결과 파일로 실제로 돌았는지 확인한다(#140)
+      - name: IT actually ran
+        run: |
+          f=build/test-results/test/TEST-io.dbtower.operator.internal.PostgresRecoverabilityIT.xml
+          grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$f"
+          grep -q 'tests="6" skipped="0"' "$f"
