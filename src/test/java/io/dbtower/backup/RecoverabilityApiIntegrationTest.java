@@ -41,6 +41,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -118,6 +119,13 @@ class RecoverabilityApiIntegrationTest {
     @WithMockUser(roles = "VIEWER")
     void 관제_전용_계정은_볼_수_없다() throws Exception {
         mvc.perform(get(url())).andExpect(status().isForbidden());
+    }
+
+    /** Spring MVC는 HEAD를 GET 처리기로 넘긴다. 메서드를 GET으로 좁힌 규칙은 HEAD를 놓친다 */
+    @Test
+    @WithMockUser(roles = "VIEWER")
+    void 관제_전용_계정은_HEAD로도_볼_수_없다() throws Exception {
+        mvc.perform(head(url())).andExpect(status().isForbidden());
     }
 
     @Test

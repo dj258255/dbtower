@@ -9,6 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.EnumMap;
 import java.util.Map;
 
@@ -24,13 +25,13 @@ final class PostgresMistakePrivileges {
 
     private static final String IDENTITY = """
             SELECT current_user AS account,
-                   EXISTS (SELECT 1 FROM pg_roles r
-                            WHERE r.rolsuper AND pg_has_role(current_user, r.oid, 'MEMBER')) AS superuser
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+                            WHERE r.rolsuper AND pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')) AS superuser
             """;
 
     private static final String USER_TABLES = """
-              FROM pg_class c
-              JOIN pg_namespace n ON n.oid = c.relnamespace
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE n.nspname <> 'information_schema' AND n.nspname NOT LIKE 'pg\\_%'
             """;
 
@@ -38,34 +39,34 @@ final class PostgresMistakePrivileges {
             SELECT n.nspname || '.' || c.relname
             """ + USER_TABLES + """
                AND {relation}
-               AND EXISTS (SELECT 1 FROM pg_roles r
-                            WHERE pg_has_role(current_user, r.oid, 'MEMBER')
-                              AND has_schema_privilege(r.oid, n.oid, 'USAGE')
+               AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles r
+                            WHERE pg_catalog.pg_has_role(current_user, r.oid, 'MEMBER')
+                              AND pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')
                               AND ({privilege}))
              ORDER BY 1 LIMIT 1
             """;
 
     /** 뷰는 갱신 가능할 때만 본다(비트 4=UPDATE, 16=DELETE). 뷰 권한으로 밑의 표가 바뀐다 */
     private static final String UPDATE_DELETE = reachableRole(
-            "(c.relkind IN ('r', 'p', 'f') OR (c.relkind = 'v' AND pg_relation_is_updatable(c.oid, true) & 20 <> 0))",
-            "has_table_privilege(r.oid, c.oid, 'UPDATE') OR has_table_privilege(r.oid, c.oid, 'DELETE') "
-                    + "OR has_any_column_privilege(r.oid, c.oid, 'UPDATE')");
+            "(c.relkind IN ('r', 'p', 'f') OR (c.relkind = 'v' AND pg_catalog.pg_relation_is_updatable(c.oid, true) & 20 <> 0))",
+            "pg_catalog.has_table_privilege(r.oid, c.oid, 'UPDATE') OR pg_catalog.has_table_privilege(r.oid, c.oid, 'DELETE') "
+                    + "OR pg_catalog.has_any_column_privilege(r.oid, c.oid, 'UPDATE')");
 
     private static final String TRUNCATE = reachableRole(
-            "c.relkind IN ('r', 'p', 'f')", "has_table_privilege(r.oid, c.oid, 'TRUNCATE')");
+            "c.relkind IN ('r', 'p', 'f')", "pg_catalog.has_table_privilege(r.oid, c.oid, 'TRUNCATE')");
 
     /** 표를 지우는 것은 권한이 아니라 소유다. 표 소유 롤이나 스키마 소유 롤에 속하면 지울 수 있다 */
     private static final String DROP_TABLE = """
             SELECT n.nspname || '.' || c.relname
             """ + USER_TABLES + """
                AND c.relkind IN ('r', 'p', 'f')
-               AND (pg_has_role(current_user, c.relowner, 'MEMBER') OR pg_has_role(current_user, n.nspowner, 'MEMBER'))
+               AND (pg_catalog.pg_has_role(current_user, c.relowner, 'MEMBER') OR pg_catalog.pg_has_role(current_user, n.nspowner, 'MEMBER'))
              ORDER BY 1 LIMIT 1
             """;
 
     private static final String DROP_DATABASE = """
-            SELECT datname FROM pg_database
-             WHERE datname = current_database() AND pg_has_role(current_user, datdba, 'MEMBER')
+            SELECT datname FROM pg_catalog.pg_database
+             WHERE datname = pg_catalog.current_database() AND pg_catalog.pg_has_role(current_user, datdba, 'MEMBER')
             """;
 
     private PostgresMistakePrivileges() {
@@ -76,7 +77,19 @@ final class PostgresMistakePrivileges {
         return REACHABLE_ROLE.replace("{relation}", relation).replace("{privilege}", privilege);
     }
 
+    /**
+     * 대상 DB나 롤에 설정된 search_path를 따르면 거기 심은 같은 이름의 함수·연산자가 판정을 바꾼다.
+     * SET LOCAL이라 트랜잭션이 끝나면 원래 값으로 돌아간다. autocommit을 끈 트랜잭션의 첫 문장으로 불러야 한다.
+     */
+    static void pinSearchPath(Connection c) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.setQueryTimeout(TIMEOUT_SECONDS);
+            st.execute("SET LOCAL search_path = pg_catalog, pg_temp");
+        }
+    }
+
     static MistakePrivileges read(Connection c) throws SQLException {
+        pinSearchPath(c);
         String account;
         boolean superuser;
         try (PreparedStatement ps = c.prepareStatement(IDENTITY)) {

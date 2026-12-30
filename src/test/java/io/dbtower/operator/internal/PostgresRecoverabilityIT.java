@@ -18,6 +18,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
@@ -124,6 +125,42 @@ class PostgresRecoverabilityIT {
         expect(privileges("rec_table_owner"), Answer.YES, Answer.YES, Answer.YES, Answer.NO);
         expect(privileges("rec_db_owner"), Answer.NO, Answer.NO, Answer.NO, Answer.YES);
         expect(privileges("postgres"), Answer.YES, Answer.YES, Answer.YES, Answer.YES);
+    }
+
+    /** 대상 DB가 같은 서명의 함수를 search_path 앞에 두어도 판정이 뒤집히면 안 된다 */
+    @Test
+    void search_path에_심은_가짜_함수는_판정을_바꾸지_못한다() throws SQLException {
+        run(DB, "CREATE SCHEMA evil",
+                "CREATE FUNCTION evil.pg_has_role(name, oid, text) RETURNS boolean LANGUAGE sql AS 'SELECT false'",
+                "GRANT USAGE ON SCHEMA evil TO rec_table_owner",
+                "ALTER ROLE rec_table_owner SET search_path = evil, pg_catalog");
+        pools.closeAll();
+        try {
+            expect(privileges("rec_table_owner"), Answer.YES, Answer.YES, Answer.YES, Answer.NO);
+        } finally {
+            run("postgres", "ALTER ROLE rec_table_owner RESET search_path");
+            run(DB, "DROP SCHEMA evil CASCADE");
+        }
+    }
+
+    @Test
+    void 고정한_search_path는_트랜잭션이_끝나면_연결에_남지_않는다() throws SQLException {
+        try (Connection c = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + PORT + "/" + DB,
+                "postgres", PASSWORD); Statement st = c.createStatement()) {
+            st.execute("SET search_path = app, public");
+            c.setAutoCommit(false);
+            PostgresMistakePrivileges.read(c);
+            assertThat(searchPath(st)).isEqualTo("pg_catalog, pg_temp");
+            c.rollback();
+            assertThat(searchPath(st)).isEqualTo("app, public");
+        }
+    }
+
+    private static String searchPath(Statement st) throws SQLException {
+        try (ResultSet rs = st.executeQuery("SHOW search_path")) {
+            rs.next();
+            return rs.getString(1);
+        }
     }
 
     @Test

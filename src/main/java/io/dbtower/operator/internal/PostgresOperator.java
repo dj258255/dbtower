@@ -47,11 +47,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.springframework.jdbc.core.RowCallbackHandler;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,7 +79,7 @@ public class PostgresOperator extends AbstractJdbcOperator {
                                 WHEN 'alloydbsuperuser' THEN 'Google AlloyDB'
                                 WHEN 'neon_superuser' THEN 'Neon'
                                 ELSE 'Supabase' END
-              FROM pg_roles
+              FROM pg_catalog.pg_roles
              WHERE rolname IN ('rds_superuser', 'cloudsqlsuperuser', 'azure_pg_admin', 'alloydbsuperuser',
                                'neon_superuser', 'supabase_admin')
              LIMIT 1
@@ -214,28 +215,33 @@ public class PostgresOperator extends AbstractJdbcOperator {
         String archiveMode = null;
         Boolean archiving = null;
         String managed = null;
-        try {
-            Map<String, String> settings = new HashMap<>();
-            jdbc().query("SELECT name, setting FROM pg_settings WHERE name IN ('wal_level', 'archive_mode')",
-                    (RowCallbackHandler) rs -> settings.put(rs.getString("name"), rs.getString("setting")));
-            walLevel = settings.get("wal_level");
-            archiveMode = settings.get("archive_mode");
-        } catch (RuntimeException e) {
+        try (Connection c = open()) {
+            c.setAutoCommit(false);
+            c.setReadOnly(true);
+            try {
+                PostgresMistakePrivileges.pinSearchPath(c);
+                Map<String, String> settings = new HashMap<>();
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                        "SELECT name, setting FROM pg_catalog.pg_settings WHERE name IN ('wal_level', 'archive_mode')")) {
+                    while (rs.next()) {
+                        settings.put(rs.getString("name"), rs.getString("setting"));
+                    }
+                }
+                walLevel = settings.get("wal_level");
+                archiveMode = settings.get("archive_mode");
+                // 실패한 조회는 트랜잭션을 중단시켜 뒤 조회도 "못 읽음"으로 남는다
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(
+                        "SELECT last_archived_time IS NOT NULL FROM pg_catalog.pg_stat_archiver")) {
+                    archiving = rs.next() ? rs.getBoolean(1) : null;
+                }
+                try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(MANAGED_SERVICE_SQL)) {
+                    managed = rs.next() ? rs.getString(1) : null;
+                }
+            } finally {
+                c.rollback();
+            }
+        } catch (SQLException | RuntimeException e) {
             LOG.warn("복구 설정 조회 실패 instance={} cause={}", instance.getName(), e.getMessage());
-            // 첫 조회가 안 되면 나머지도 연결 대기만 반복한다
-            return Optional.of(RecoveryServerFacts.unread());
-        }
-        try {
-            archiving = jdbc().queryForObject(
-                    "SELECT last_archived_time IS NOT NULL FROM pg_stat_archiver", Boolean.class);
-        } catch (RuntimeException e) {
-            LOG.warn("아카이버 상태 조회 실패 instance={} cause={}", instance.getName(), e.getMessage());
-        }
-        try {
-            managed = jdbc().query(MANAGED_SERVICE_SQL, (rs, i) -> rs.getString(1)).stream()
-                    .findFirst().orElse(null);
-        } catch (RuntimeException e) {
-            LOG.warn("관리형 서비스 확인 실패 instance={} cause={}", instance.getName(), e.getMessage());
         }
         return Optional.of(new RecoveryServerFacts(walLevel, archiveMode, archiving, managed));
     }

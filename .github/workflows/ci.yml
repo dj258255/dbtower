@@ -88,4 +88,4 @@ jobs:
         run: |
           f=build/test-results/test/TEST-io.dbtower.operator.internal.PostgresRecoverabilityIT.xml
           grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$f"
-          grep -q 'tests="6" skipped="0"' "$f"
+          grep -q 'tests="8" skipped="0"' "$f"

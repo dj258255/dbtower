@@ -11053,6 +11053,20 @@ backup_label: START WAL LOCATION: 0/10000028 (file 000000010000000000000010)
   `wal_level` 무시, 수집 나이 무시, 없는 산출물 인정, 검증 실패 인정, 관리형을 수단 없음으로, 미검증을 검증함으로,
   백업 전 세그먼트 요구 제거, SET ROLE 대상 무시, 스키마 USAGE 무시, 마지막 WAL 산출물 무시)
 
+### 점검에서 걸린 것 둘
+
+고치기 전에 시험부터 넣어 둘 다 재현했다.
+
+```text
+VIEWER의 HEAD /api/instances/{id}/recoverability      Status expected:<403> but was:<200>
+search_path 앞에 가짜 pg_has_role을 둔 표 소유 롤      [rec_table_owner UPDATE/DELETE] expected: YES but was: NO
+```
+
+- 인가 규칙을 `GET`으로 좁히면 GET 처리기로 넘어가는 `HEAD`가 `authenticated`로 빠진다. 메서드 제한을 없앴다
+- 대상 DB가 정한 `search_path`를 따르면 심어 둔 함수가 판정을 뒤집는다. 조회 트랜잭션의 첫 문장에서
+  `SET LOCAL search_path = pg_catalog, pg_temp`로 고정하고 카탈로그와 함수에 스키마를 붙였다. 복구 설정 조회도 같다.
+  `SET LOCAL`이라 트랜잭션이 끝나면 연결의 원래 값으로 돌아간다(IT에서 확인)
+
 ### 보지 않는 것
 
 - 등록하지 않은 계정(애플리케이션, DBA), 다른 데이터베이스의 권한, SECURITY DEFINER 함수
